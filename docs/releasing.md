@@ -30,7 +30,8 @@ source. Release-host checksums alone trust the release publisher.
 The same six runner architectures package each verified standalone `yaga` executable into a
 zero-dependency `py3-none-<platform>` wheel (just like `uv`):
 
-- Linux (`x86_64` and `aarch64`): wraps the verified static musl binary under `manylinux_2_28_*`.
+- Linux (`x86_64` and `aarch64`): wraps the verified static musl binary under `manylinux2014_*`,
+  `manylinux_2_17_*`, and `musllinux_1_1_*`.
 - macOS (`x86_64` and `arm64`): wraps the thin Mach-O binary targeting macOS 11.0+.
 - Windows (`amd64` and `arm64`): wraps the native MSVC PE executable.
 
@@ -122,7 +123,7 @@ package users.
    metadata, Cargo workspace/dependency versions, `action.yml`, and the dated changelog heading.
    Convert the candidate changelog heading into `## [X.Y.Z] - YYYY-MM-DD`, using the actual
    release date, and retain `## [Unreleased]` above it. The Beta classifier is a maturity label;
-   use a normal semantic version such as `0.6.0` (not `0.6.0b1`) and `YAGA 0.6.0` as the GitHub
+   use a normal semantic version such as `0.7.0` (not `0.7.0b1`) and `YAGA 0.7.0` as the GitHub
    Release title.
 2. Merge the release changes to `main` and require all hosted CI lanes to pass for the exact
    commit (including `YAGA Checks`, `Lint, Package Build & Docs`, Ubuntu/Windows native Rust
