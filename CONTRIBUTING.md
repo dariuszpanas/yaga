@@ -104,6 +104,15 @@ engineering and test-fixture jobs so status checks are immediately self-explanat
 | `CI Prerequisites` | `.github/workflows/ci.yml` | **Required branch-ruleset aggregator** | Requires `yaga-checks`, `lint-and-build`, `native`, `macos-wheel`, and `test` to all succeed so branch protection only needs `CI Prerequisites` + `Commit Messages` |
 | `Action E2E Fixture (<scenario>)` | `.github/workflows/commit-adoption-qualification.yml` | **Synthetic Action fixture matrix** | Exercises `uses: ./` (`check: commit`) against disposable pass/fail/Dependabot test repositories |
 
+Because GitHub blocks `pull_request_target` by default on public repositories (enforced December 2,
+2026), repository Actions settings retain one active workflow-scoped event policy
+(`restrict_action_events`) targeting `.github/workflows/pr-review.yml` with `allowed_events` set to
+`["pull_request_target", "workflow_run"]` (no actor restrictions). Maintainers can inspect it under
+**Settings -> Actions -> Policies** or via
+`gh api 'repos/dariuszpanas/yaga/actions/policies?has_parents=true&per_page=100'`. Keep the policy
+workflow path and complete `on` event list synchronized whenever `.github/workflows/pr-review.yml`
+changes.
+
 ## CLI and commit policy contract
 
 The public installed command groups are `branch`, `change`, `commit`, `config`, `github`, `mode`,

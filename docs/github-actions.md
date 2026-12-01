@@ -174,6 +174,15 @@ to `edited` as well as commit lifecycle events so title and body edits are check
 required job name expected by your branch-protection rules (for example, `Commit Messages`). A
 successful message comparison alone does not establish safe event/checkout integration.
 
+On **public GitHub repositories**, GitHub enforces a default Actions policy that blocks
+`pull_request_target` (effective December 2, 2026) unless an explicit event policy allows it.
+Before relying on `trusted-config` on a public repository, configure an active Actions event policy
+(`restrict_action_events`) scoped to the exact workflow path (for example,
+`.github/workflows/commit-messages.yml` with `allowed_events: ["pull_request_target"]`) rather
+than opening `pull_request_target` repository-wide. See GitHub's
+[default policy for `pull_request_target`](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)
+and [Actions policies REST API](https://docs.github.com/en/rest/actions/policies).
+
 In this trusted mode, `dependabot-pull-requests = "skip"` additionally requires the PR head
 repository to equal the base repository and its branch to start with `dependabot/`. The exact
 `dependabot[bot]` login, `Bot` type, bounded positive author ID, configuration, and complete range
@@ -219,7 +228,12 @@ See the complete example and [triage guide](pull-request-triage.md) for `issues:
 publisher identity, trusted wake events, and the separate merge-enforcement boundary.
 
 Enable *Allow GitHub Actions to create and approve pull requests* in repository Actions settings
-when `submit-review` is `approve` or `both`. Draft pull requests skip review submission cleanly;
+when `submit-review` is `approve` or `both`. On **public repositories**, also configure an active
+workflow-scoped Actions event policy (`Settings -> Actions -> Policies` or
+`repos/OWNER/REPO/actions/policies`) targeting `.github/workflows/pr-review.yml` with
+`allowed_events` covering every trigger in the workflow (`["pull_request_target"]` for the minimal
+example, or `["pull_request_target", "workflow_run"]` when pairing with a wake/rerun workflow).
+Draft pull requests skip review submission cleanly;
 positive publication also requires the explicit trusted `triage-policy`. External PRs remain on
 hold until a configured maintainer approves their current head and acknowledges the exact current
 base and trusted policy. See
