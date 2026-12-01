@@ -36,7 +36,10 @@ two trusted, write-capable default-branch workflows around ordinary unprivileged
    an ordinary title/body edit instead uses `Review Policy Metadata`, which is not a required
    context. YAGA verifies the live PR, unique head ownership, and commit-status capacity before
    writing `Agent Review=pending` and `CI Gate=pending`. It checks out no code, requests no review,
-   and does not trigger on `closed`.
+   and does not trigger on `closed`. On public GitHub repositories, configure an active
+   workflow-scoped Actions event policy allowing `pull_request_target` for
+   `.github/workflows/review-policy.yml` so GitHub's default public-repository block does not
+   reject lifecycle runs.
 2. Normal unprivileged PR CI runs the repository's tests and ends at a check named
    `CI Prerequisites`.
 3. [`examples/agent-review.yml`](https://github.com/dariuszpanas/yaga/blob/main/examples/agent-review.yml) wakes on a completed `CI` or

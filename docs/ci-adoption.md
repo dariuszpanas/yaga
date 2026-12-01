@@ -69,7 +69,10 @@ event-aware `commit` validation (including PR titles) as well as `policy`, `pr-d
 `tree` checks.
 Use an unprivileged PR workflow with read-only permissions for ordinary quality checks; reserve
 `pull_request_target` / `workflow_run` only when opting into trusted commit policy,
-`check: pr-triage`, or `check: pr-review` review submission.
+`check: pr-triage`, or `check: pr-review` review submission. On public GitHub repositories,
+configure an active workflow-scoped Actions event policy (`restrict_action_events`) for each
+workflow that intentionally uses `pull_request_target` so GitHub's default public-repository
+restriction does not block those runs.
 After validation, configure your repository's branch protection to require the intended job.
 
 ## Optional capabilities are separate decisions

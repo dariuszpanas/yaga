@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Document the public-repository GitHub Actions event policy (`restrict_action_events`)
+  prerequisite for workflows that intentionally trigger on `pull_request_target` (`trusted-config`,
+  `pr-triage`/`pr-review`, and `review-policy.yml`) across `docs/github-actions.md`,
+  `docs/github-review-adapter.md`, `docs/ci-adoption.md`, and `CONTRIBUTING.md`.
+
 ## [0.7.0] - 2026-11-28
 
 ### Added
