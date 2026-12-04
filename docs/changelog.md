@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-04
+
 ### Fixed
 
 - Treat the authenticated, unedited Codex clean security receipt as informational in
