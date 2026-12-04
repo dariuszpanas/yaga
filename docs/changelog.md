@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Treat the authenticated, unedited Codex clean security receipt as informational in
+  `pull-request review check` and the `pr-review` Action. The receipt no longer rejects a
+  current-head clean review, but cannot approve on its own or clear existing findings.
+  Unknown, malformed, edited, or unauthenticated receipts retain fail-closed behavior.
+  Mixed receipt/state comments are rejected before commit filtering to preserve newer
+  negative or pending review evidence.
+
 ### Changed
 
 - Document the public-repository GitHub Actions event policy (`restrict_action_events`)

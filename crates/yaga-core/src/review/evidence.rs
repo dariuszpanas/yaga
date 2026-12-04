@@ -83,7 +83,37 @@ pub(super) fn collect<'a>(lens: &Lens<'_>, snapshot: &'a Snapshot) -> Result<Evi
                 comment.id
             ));
         }
-        if let Some(state) = markers::state(comment, head)? {
+        // Security receipts are informational, never a replacement for the code-review
+        // state. Do not let appended state or clean-code text rehabilitate a malformed one.
+        let security_like = markers::security_receipt_like(&comment.body);
+        if security_like
+            && comment
+                .body
+                .to_ascii_lowercase()
+                .contains("codex-review-state:")
+        {
+            // Reject before commit filtering: an old receipt can contain newer negative
+            // state, and discarding it would let an earlier clean summary approve the head.
+            return Err(format!(
+                "issue comment {} from {login} mixes security receipt and review state",
+                comment.id
+            ));
+        }
+        let security_receipt = markers::clean_security_receipt(&comment.body);
+        if security_receipt
+            && (comment.actor.id != Some(199175422)
+                || comment.app != Some(1144995)
+                || !comment
+                    .actor
+                    .login
+                    .eq_ignore_ascii_case("chatgpt-codex-connector[bot]"))
+        {
+            return Err(format!(
+                "issue comment {} is not an authentic Codex security receipt",
+                comment.id
+            ));
+        }
+        if !security_like && let Some(state) = markers::state(comment, head)? {
             if state.sha == head && fresh(state.time) {
                 facts.states.push(state)
             } else {
@@ -91,7 +121,13 @@ pub(super) fn collect<'a>(lens: &Lens<'_>, snapshot: &'a Snapshot) -> Result<Evi
             }
             continue;
         }
-        if markers::CLEAN.is_match(&comment.body)
+        if security_receipt && comment.updated.is_none() {
+            return Err(format!(
+                "issue comment {} from {login} has no update timestamp and cannot be trusted as a clean security receipt",
+                comment.id
+            ));
+        }
+        if (markers::clean_code_comment(&comment.body) || security_receipt)
             && comment.updated.is_some_and(|t| t != comment.time)
         {
             return Err(format!(
@@ -112,12 +148,16 @@ pub(super) fn collect<'a>(lens: &Lens<'_>, snapshot: &'a Snapshot) -> Result<Evi
                         comment.id
                     ));
                 }
-                if fresh(comment.time) {
+                if fresh(comment.time) && !security_receipt {
                     bound.push(comment);
                     continue;
                 }
             }
-            facts.stale.push((comment.time, comment.id, prefix));
+            // Even an old-head informational receipt must not move the stale boundary:
+            // doing so could hide a newer current-head finding behind an earlier clean state.
+            if !security_like {
+                facts.stale.push((comment.time, comment.id, prefix));
+            }
         } else {
             unbound.push(comment)
         }
@@ -132,7 +172,7 @@ pub(super) fn collect<'a>(lens: &Lens<'_>, snapshot: &'a Snapshot) -> Result<Evi
     }
     for comment in unbound {
         if snapshot.head_time.map_or_else(
-            || !markers::CLEAN.is_match(&comment.body),
+            || !markers::clean_code_comment(&comment.body),
             |t| comment.time > t && Some(comment.time) > stale_time,
         ) {
             facts.issues.push(comment)

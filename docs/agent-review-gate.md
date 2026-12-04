@@ -241,6 +241,17 @@ enforcement. Reviews, check runs, and summary
 comments bound to an older commit SHA, or reactions predating the current head commit timestamp,
 report `pending` (stale) and exit `1` so stale approvals never pass a new head commit.
 
+The exact Codex `codex-review-receipt:v1` security receipt reporting that no security issues
+were found is informational. It does not approve a review on its own, clear findings, or
+override a running review, and it does not cause an otherwise completed clean review to fail.
+Recognition requires the canonical Codex user/app identities, unchanged creation/update
+timestamps, a unique current-head reviewed-commit marker, and the complete recognized receipt
+structure. Edited or incomplete metadata fails closed. Findings, unknown receipt formats,
+additional content, and quoted or malformed receipts receive no clean-security exception.
+Comments mixing a security receipt with a review-state marker are rejected before commit
+filtering, so an old receipt cannot conceal newer negative or pending review state.
+Offline snapshot provenance remains the caller's responsibility.
+
 ## Evidence responsibility
 
 An external adapter must correlate results to the exact pull request, base and head commits,

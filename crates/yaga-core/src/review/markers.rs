@@ -31,6 +31,45 @@ pattern!(
     r"(?im)^\*\*Reviewed commit:\*\*\s*`([0-9a-f]{7,40})`\s*$"
 );
 pattern!(STATE, r"(?s)<!--\s*codex-review-state:v1\s+(\{.*?\})\s*-->");
+pattern!(SECURITY, r"(?i)\bsecurity[ \t]+(?:review|issues)\b");
+pattern!(
+    SECURITY_HEADING,
+    r"(?im)^[ \t>]*(?:#{1,6}[^\n]*\bcodex[ \t]+security[ \t]+review|security[ \t]+review[ \t]+completed)\b"
+);
+pattern!(
+    SECURITY_RECEIPT,
+    r"\A<!-- codex-review-receipt:v1 -->\n\n### 🛡️ Codex Security Review(?: · _Automatically triggered_)?\n\nSecurity review completed\. No security issues were found in this pull request\.\n\n\*\*Reviewed commit:\*\* `([0-9a-f]{7,40})`\n\n\[View security finding report\]\(https://chatgpt\.com/codex/cloud/tasks/task_[A-Za-z0-9_-]+\)\n\n_Only the user who started this review can view the report in Codex\._\z"
+);
+const SECURITY_FOOTER: &str = r#"
+
+<details> <summary>ℹ️ About Codex security reviews in GitHub</summary>
+<br/>
+
+This is an experimental Codex feature. Security reviews are triggered when:
+- You comment "@codex security review"
+- A regular code review gets triggered (for example, "@codex review" or when a PR is opened), and you’re opted in so security review runs alongside code review
+
+Once complete, Codex will leave suggestions, or a comment if no findings are found.
+
+
+</details>"#;
+
+pub(super) fn security_receipt_like(body: &str) -> bool {
+    (body.to_ascii_lowercase().contains("codex-review-receipt:") && SECURITY.is_match(body))
+        || SECURITY_HEADING.is_match(body)
+}
+
+pub(super) fn clean_security_receipt(body: &str) -> bool {
+    body.replace("\r\n", "\n")
+        .trim()
+        .strip_suffix(SECURITY_FOOTER)
+        .is_some_and(|receipt| SECURITY_RECEIPT.is_match(receipt))
+}
+
+pub(super) fn clean_code_comment(body: &str) -> bool {
+    // A mixed or malformed security receipt cannot fall back to a quoted code-review phrase.
+    !security_receipt_like(body) && CLEAN.is_match(body)
+}
 
 pub(super) fn findings(body: &str) -> bool {
     BADGE.is_match(body) || CHANGES.is_match(body)

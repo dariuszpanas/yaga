@@ -108,7 +108,7 @@ pub(super) fn lens(lens: &Lens<'_>, snapshot: &Snapshot) -> Result<LensResult, S
     if facts
         .issues
         .iter()
-        .any(|c| !markers::CLEAN.is_match(&c.body))
+        .any(|c| !markers::clean_code_comment(&c.body))
     {
         return result(
             Failed,
