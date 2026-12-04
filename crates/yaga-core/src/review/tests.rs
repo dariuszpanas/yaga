@@ -27,6 +27,251 @@ fn summary(doc: &Value, policy: &Policy) -> (Outcome, String) {
 }
 const CODEX: &str = "chatgpt-codex-connector[bot]";
 
+// Public provider payloads captured from dariuszpanas/pyrn#125 on 2026-12-04:
+// issuecomment-7425647478 (security receipt) and issuecomment-7425560371 (summary).
+fn security_document(policy: &Policy, with_summary: bool) -> Value {
+    let mut doc = document(policy);
+    doc["number"] = json!(125);
+    doc["head_sha"] = json!("98f3e60764dda3342491a47ffb4d49a94c585972");
+    doc["head_committed_at"] = json!("2026-12-04T21:00:00Z");
+    let receipt: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/codex-security-receipt.json"
+    ))
+    .unwrap();
+    doc["issue_comments"] = json!([receipt]);
+    if with_summary {
+        let state: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/codex-completed-summary.json"
+        ))
+        .unwrap();
+        doc["issue_comments"].as_array_mut().unwrap().push(state);
+    }
+    doc
+}
+
+#[test]
+fn authentic_security_receipt_is_neutral_alongside_the_captured_clean_summary() {
+    let p = policy();
+    let mut doc = security_document(&p, true);
+    assert_eq!(
+        summary(&doc, &p),
+        (
+            Outcome::Passed,
+            format!("{CODEX} completed review with no findings on head 98f3e60764dd")
+        )
+    );
+    // Neither a full SHA, CRLF line endings, nor manual triggering changes its meaning.
+    let original = doc["issue_comments"][0]["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for body in [
+        original.replace("98f3e60764`", "98f3e60764dda3342491a47ffb4d49a94c585972`"),
+        original.replace('\n', "\r\n"),
+        original.replace(" · _Automatically triggered_", ""),
+    ] {
+        doc["issue_comments"][0]["body"] = json!(body);
+        assert_eq!(summary(&doc, &p).0, Outcome::Passed);
+    }
+    let alone = security_document(&p, false);
+    assert_eq!(
+        summary(&alone, &p).0,
+        Outcome::Pending,
+        "a clean security receipt cannot approve a code review"
+    );
+}
+
+#[test]
+fn security_receipt_cannot_clear_findings_or_pending_review() {
+    let p = policy();
+    let mut doc = security_document(&p, false);
+    doc["reviews"] = json!([{"id":3,"author_login":CODEX,"author_id":199175422,
+        "state":"CHANGES_REQUESTED","submitted_at":"2026-12-04T22:00:00Z","commit_id":doc["head_sha"]}]);
+    assert_eq!(summary(&doc, &p).0, Outcome::Failed);
+    doc["reviews"] = json!([]);
+    doc["review_comments"] = json!([{"id":4,"author_login":CODEX,"author_id":199175422,
+        "created_at":"2026-12-04T22:00:00Z","commit_id":doc["head_sha"],"path":"src/main.rs","body":"P1: a finding"}]);
+    assert_eq!(summary(&doc, &p).0, Outcome::Failed);
+    for (status, any, unresolved, expected) in [
+        ("completed", true, true, Outcome::Failed),
+        ("running", false, false, Outcome::Pending),
+    ] {
+        let mut doc = security_document(&p, true);
+        doc["issue_comments"][1]["body"] = json!(format!(
+            "<!-- codex-review-state:v1 {} -->",
+            json!({"code_review":{"commit_sha":doc["head_sha"],"status":status,
+                "has_any_findings":any,"has_unresolved_findings":unresolved}})
+        ));
+        assert_eq!(summary(&doc, &p).0, expected);
+    }
+}
+
+#[test]
+fn stale_security_receipt_cannot_suppress_a_later_current_head_finding() {
+    let p = policy();
+    let mut doc = security_document(&p, true);
+    // A clean state at 22:12 cannot clear the new current-head finding at 22:13.
+    let finding = json!({"id":7425647500_u64,"author_login":CODEX,"author_id":199175422,
+        "app_id":1144995,"created_at":"2026-12-04T22:13:00Z",
+        "body":"A new issue requires a fix.\n\n**Reviewed commit:** `98f3e60764`"});
+    doc["issue_comments"].as_array_mut().unwrap().push(finding);
+    assert_eq!(summary(&doc, &p).0, Outcome::Failed);
+    // A delayed receipt for an older head is informational too, not a stale watermark
+    // that can remove the current-head finding from the evaluator's evidence set.
+    let original = doc["issue_comments"][0]["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for commit in ["aaaaaaaaaa", "98f3e60764"] {
+        doc["issue_comments"][0]["body"] = json!(original.replace("98f3e60764", commit));
+        doc["issue_comments"][0]["created_at"] = json!("2026-12-04T22:14:00Z");
+        doc["issue_comments"][0]["updated_at"] = json!("2026-12-04T22:14:00Z");
+        assert_eq!(
+            summary(&doc, &p).0,
+            Outcome::Failed,
+            "receipt for {commit} cleared findings"
+        );
+    }
+    // Invalid or findings-bearing receipts are no more authoritative as a watermark.
+    for body in [
+        original.replace(
+            "No security issues were found",
+            "Security issues were found",
+        ),
+        format!("{original}\n\nCodex Review: Didn't find any major issues."),
+    ] {
+        doc["issue_comments"][0]["body"] = json!(body.replace("98f3e60764", "aaaaaaaaaa"));
+        assert_eq!(summary(&doc, &p).0, Outcome::Failed);
+    }
+}
+
+#[test]
+fn mixed_security_receipt_and_state_is_rejected_before_commit_filtering() {
+    let p = policy();
+    for receipt_commit in ["aaaaaaaaaa", "98f3e60764"] {
+        for section in ["code_review", "security_review"] {
+            for status in ["completed", "running"] {
+                let mut doc = security_document(&p, true);
+                let receipt = doc["issue_comments"][0]["body"]
+                    .as_str()
+                    .unwrap()
+                    .replace("98f3e60764", receipt_commit);
+                let state = json!({section: {"commit_sha":doc["head_sha"],"status":status,
+                    "has_any_findings":true,"has_unresolved_findings":true}});
+                doc["issue_comments"][0]["body"] = json!(format!(
+                    "{receipt}\n\n<!-- codex-review-state:v1 {state} -->"
+                ));
+                doc["issue_comments"][0]["created_at"] = json!("2026-12-04T22:14:00Z");
+                doc["issue_comments"][0]["updated_at"] = json!("2026-12-04T22:14:00Z");
+                let error = evaluate(&p, &Snapshot::parse(&doc, "fixture").unwrap())
+                    .expect_err("mixed receipts must not hide newer negative state");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("mixes security receipt and review state")
+                );
+            }
+        }
+    }
+    for marker in [
+        "<!-- codex-review-state:v1 {invalid} -->",
+        "<!-- codex-review-state:v2 {} -->",
+        "<!-- codex-review-state:v1",
+    ] {
+        let mut doc = security_document(&p, true);
+        doc["issue_comments"][0]["body"] = json!(format!(
+            "{}\n\n{marker}",
+            doc["issue_comments"][0]["body"].as_str().unwrap()
+        ));
+        assert!(evaluate(&p, &Snapshot::parse(&doc, "fixture").unwrap()).is_err());
+    }
+}
+
+#[test]
+fn malformed_or_findings_security_receipts_never_inherit_clean_summary_approval() {
+    let p = policy();
+    let mut doc = security_document(&p, true);
+    let original = doc["issue_comments"][0]["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bodies = [
+        original.replace(
+            "No security issues were found",
+            "Security issues were found",
+        ),
+        original.replace("<!-- codex-review-receipt:v1 -->", ""),
+        original.replace("codex-review-receipt:v1", "codex-review-receipt:v2"),
+        original.replace("**Reviewed commit:** `98f3e60764`", ""),
+        original.replace("https://chatgpt.com/", "https://example.com/"),
+        original.replace("<br/>", "<br/>\n\nP1: fix an authorization bypass"),
+        format!("{original}\n\n![P1 Badge](x) A security finding"),
+        format!("{original}\n\nCodex Review: Didn't find any major issues."),
+        format!(
+            "{}\n\nCodex Review: Didn't find any major issues.",
+            original.to_ascii_uppercase()
+        ),
+        format!("```markdown\n{original}\n```"),
+        original.replace("\n", "\n> "),
+    ];
+    for body in bodies {
+        doc["issue_comments"][0]["body"] = json!(body);
+        assert_eq!(
+            summary(&doc, &p).0,
+            Outcome::Failed,
+            "body: {}",
+            doc["issue_comments"][0]["body"]
+        );
+    }
+    doc["issue_comments"][0]["body"] =
+        json!(format!("{original}\n\n**Reviewed commit:** `98f3e60764`"));
+    let error = evaluate(&p, &Snapshot::parse(&doc, "fixture").unwrap()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("multiple Reviewed commit markers")
+    );
+}
+
+#[test]
+fn security_receipt_requires_authentic_unchanged_metadata_and_current_unique_commit() {
+    let p = policy();
+    for (field, value) in [
+        ("author_id", json!(11)),
+        ("app_id", json!(11)),
+        ("author_id", Value::Null),
+        ("app_id", Value::Null),
+        ("updated_at", json!("2026-12-04T22:12:01Z")),
+        ("updated_at", Value::Null),
+    ] {
+        let mut doc = security_document(&p, true);
+        doc["issue_comments"][0][field] = value;
+        assert!(
+            evaluate(&p, &Snapshot::parse(&doc, "fixture").unwrap()).is_err(),
+            "{field}: {doc}"
+        );
+    }
+    let mut doc = security_document(&p, false);
+    doc["issue_comments"][0]["author_login"] = json!("some-other-bot[bot]");
+    assert_eq!(summary(&doc, &p).0, Outcome::Pending);
+    let mut doc = security_document(&p, false);
+    doc["head_sha"] = json!("c".repeat(40));
+    assert_eq!(summary(&doc, &p).0, Outcome::Pending);
+    let mut doc = security_document(&p, false);
+    doc["head_committed_at"] = json!("2026-12-04T22:12:01Z");
+    assert_eq!(summary(&doc, &p).0, Outcome::Pending);
+    let mut doc = security_document(&p, true);
+    doc["reviews"] = json!([{"id":3,"author_login":CODEX,"author_id":199175422,
+        "state":"APPROVED","submitted_at":"2026-12-04T21:00:00Z",
+        "commit_id":format!("98f3e60764{}", "0".repeat(30))}]);
+    let error = evaluate(&p, &Snapshot::parse(&doc, "fixture").unwrap()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("ambiguous Reviewed commit prefix")
+    );
+}
+
 #[test]
 fn head_bound_approval_survives_old_reviews_and_rejects_an_impostor() {
     let p = policy();
