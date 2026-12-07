@@ -82,7 +82,7 @@ pub(super) fn publish(
     };
     let prefix = client.prefix();
     let number = client.api.reference.number();
-    let comments = client.get(&format!("{prefix}/issues/{number}/comments?per_page=100"))?;
+    let comments = client.get_page(&format!("{prefix}/issues/{number}/comments?per_page=100"))?;
     let comments = comments
         .as_array()
         .filter(|a| a.len() < 100)
