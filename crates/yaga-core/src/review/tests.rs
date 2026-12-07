@@ -3,7 +3,7 @@ use super::remote;
 use super::{Snapshot, evaluate, in_progress};
 use crate::agent_review::{Outcome, Policy};
 #[cfg(feature = "process")]
-use crate::gh::PullRequest;
+use crate::gh::{PullRequest, StdoutLimit};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -378,15 +378,156 @@ fn remote_collection_authenticates_identity_before_reading_evidence() {
     let p = policy();
     let reference = PullRequest::parse("7", Some("owner/repo")).unwrap();
     let mut reads = Vec::new();
-    let result = remote::collect(&reference, &p.digest(), false, &mut |endpoint| {
-        reads.push(endpoint.to_owned());
+    let result = remote::collect(&reference, &p.digest(), false, &mut |endpoint, limit| {
+        reads.push((endpoint.to_owned(), limit));
         Ok(json!({"number":7,"html_url":"https://github.com/other/repo/pull/7"}))
     });
     assert_eq!(
         result.unwrap_err(),
         "gh returned a different pull-request identity"
     );
-    assert_eq!(reads, ["repos/owner/repo/pulls/7"]);
+    assert_eq!(
+        reads,
+        [("repos/owner/repo/pulls/7".into(), StdoutLimit::Default)]
+    );
+}
+
+#[cfg(feature = "process")]
+#[test]
+fn remote_collection_assigns_page_stdout_limits_and_drops_large_diff_hunks() {
+    let p = policy();
+    let head = "a".repeat(40);
+    let old = "b".repeat(40);
+    let base = "c".repeat(40);
+    let reference = PullRequest::parse("210", Some("owner/repo")).unwrap();
+    let large_hunk = "x".repeat(262_144);
+    let mut reads = Vec::new();
+    let (snapshot, raw_reviews) =
+        remote::collect(&reference, &p.digest(), true, &mut |endpoint, limit| {
+            reads.push((endpoint.to_owned(), limit));
+            match endpoint {
+                "repos/owner/repo/pulls/210" => Ok(json!({
+                    "number": 210,
+                    "html_url": "https://github.com/owner/repo/pull/210",
+                    "state": "open",
+                    "draft": false,
+                    "head": {"sha": head},
+                    "base": {"sha": base},
+                    "requested_reviewers": []
+                })),
+                "repos/owner/repo/pulls/210/comments?per_page=100" => {
+                    let comments: Vec<_> = (1..=4_u64)
+                        .map(|id| {
+                            json!({
+                                "id": id,
+                                "pull_request_review_id": 10,
+                                "user": {"login": CODEX, "id": 199175422},
+                                "original_commit_id": old,
+                                "commit_id": old,
+                                "created_at": "2026-12-07T10:00:00Z",
+                                "path": "src/parser.rs",
+                                "body": "Previous round inline note",
+                                "diff_hunk": large_hunk
+                            })
+                        })
+                        .collect();
+                    let wire = serde_json::to_vec(&comments).unwrap();
+                    assert!(wire.len() > StdoutLimit::Default.bytes());
+                    assert!(wire.len() <= limit.bytes());
+                    Ok(Value::Array(comments))
+                }
+                "repos/owner/repo/issues/210/comments?per_page=100" => Ok(json!([
+                    {
+                        "id": 99,
+                        "user": {"login": CODEX, "id": 199175422},
+                        "performed_via_github_app": {"id": 1144995},
+                        "created_at": "2026-12-07T12:00:00Z",
+                        "updated_at": "2026-12-07T12:00:00Z",
+                        "body": format!(
+                            "<!-- codex-review-state:v1 {} -->",
+                            json!({"code_review":{"commit_sha":head,"status":"completed",
+                                "has_any_findings":false,"has_unresolved_findings":false}})
+                        )
+                    }
+                ])),
+                "repos/owner/repo/issues/210/reactions?per_page=100" => Ok(json!([])),
+                ep if ep.ends_with("/check-runs?per_page=100") => {
+                    Ok(json!({"total_count": 0, "check_runs": []}))
+                }
+                "repos/owner/repo/pulls/210/reviews?per_page=100" => Ok(json!([
+                    {
+                        "id": 10,
+                        "user": {"login": CODEX, "id": 199175422},
+                        "state": "COMMENTED",
+                        "commit_id": old,
+                        "submitted_at": "2026-12-07T10:00:00Z",
+                        "body": "Prior review round"
+                    }
+                ])),
+                other => panic!("unexpected endpoint: {other}"),
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        reads,
+        [
+            ("repos/owner/repo/pulls/210".into(), StdoutLimit::Default),
+            (
+                "repos/owner/repo/pulls/210/comments?per_page=100".into(),
+                StdoutLimit::ReviewCommentsPage
+            ),
+            (
+                "repos/owner/repo/issues/210/comments?per_page=100".into(),
+                StdoutLimit::CollectionPage
+            ),
+            (
+                "repos/owner/repo/issues/210/reactions?per_page=100".into(),
+                StdoutLimit::Default
+            ),
+            (
+                format!("repos/owner/repo/commits/{head}/check-runs?per_page=100"),
+                StdoutLimit::CollectionPage
+            ),
+            (
+                "repos/owner/repo/pulls/210/reviews?per_page=100".into(),
+                StdoutLimit::CollectionPage
+            ),
+        ]
+    );
+    assert_eq!(raw_reviews.as_array().unwrap().len(), 1);
+    assert_eq!(evaluate(&p, &snapshot).unwrap().state, Outcome::Passed);
+}
+
+#[cfg(feature = "process")]
+#[test]
+fn remote_collection_fails_fast_on_incomplete_inline_comment_page() {
+    let p = policy();
+    let reference = PullRequest::parse("8", Some("owner/repo")).unwrap();
+    let mut reads = Vec::new();
+    let error = remote::collect(&reference, &p.digest(), true, &mut |endpoint, _limit| {
+        reads.push(endpoint.to_owned());
+        match endpoint {
+            "repos/owner/repo/pulls/8" => Ok(json!({
+                "number": 8,
+                "html_url": "https://github.com/owner/repo/pull/8",
+                "state": "open",
+                "draft": false,
+                "head": {"sha": "a".repeat(40)},
+                "base": {"sha": "b".repeat(40)}
+            })),
+            "repos/owner/repo/pulls/8/comments?per_page=100" => Ok(json!(vec![Value::Null; 100])),
+            other => panic!("should stop before fetching {other}"),
+        }
+    })
+    .unwrap_err();
+    assert!(error.contains("page is incomplete"));
+    assert_eq!(
+        reads,
+        [
+            "repos/owner/repo/pulls/8",
+            "repos/owner/repo/pulls/8/comments?per_page=100",
+        ]
+    );
 }
 
 #[cfg(feature = "process")]

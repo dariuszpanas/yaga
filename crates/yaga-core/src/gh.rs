@@ -161,8 +161,27 @@ pub(crate) fn configure(command: &mut Command) {
     ]);
 }
 
-const MAX_GH_STDOUT_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_GH_STDOUT_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_GH_PAGE_STDOUT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_GH_REVIEW_COMMENTS_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_GH_STDERR_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StdoutLimit {
+    Default,
+    CollectionPage,
+    ReviewCommentsPage,
+}
+
+impl StdoutLimit {
+    pub(crate) const fn bytes(self) -> usize {
+        match self {
+            Self::Default => MAX_GH_STDOUT_BYTES,
+            Self::CollectionPage => MAX_GH_PAGE_STDOUT_BYTES,
+            Self::ReviewCommentsPage => MAX_GH_REVIEW_COMMENTS_STDOUT_BYTES,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Context {
@@ -237,14 +256,14 @@ impl Client {
         })
     }
     pub fn get(&self, endpoint: &str) -> Result<Value, String> {
-        self.request(endpoint, None, &[], MAX_GH_STDOUT_BYTES)
+        self.get_with_stdout_limit(endpoint, StdoutLimit::Default)
     }
     pub fn get_with_stdout_limit(
         &self,
         endpoint: &str,
-        stdout_limit: usize,
+        stdout_limit: StdoutLimit,
     ) -> Result<Value, String> {
-        self.request(endpoint, None, &[], stdout_limit)
+        self.request(endpoint, None, &[], stdout_limit.bytes())
     }
     pub fn write(
         &self,
@@ -342,5 +361,14 @@ mod tests {
         );
         assert!(!Context::Triage.status_error(false).contains("review"));
         assert!(!Context::Triage.status_error(true).contains("review"));
+    }
+
+    #[test]
+    fn stdout_limits_preserve_default_and_bounded_page_tiers() {
+        assert_eq!(StdoutLimit::Default.bytes(), 512 * 1024);
+        assert_eq!(StdoutLimit::CollectionPage.bytes(), 8 * 1024 * 1024);
+        assert_eq!(StdoutLimit::ReviewCommentsPage.bytes(), 32 * 1024 * 1024);
+        assert!(StdoutLimit::Default.bytes() < StdoutLimit::CollectionPage.bytes());
+        assert!(StdoutLimit::CollectionPage.bytes() < StdoutLimit::ReviewCommentsPage.bytes());
     }
 }

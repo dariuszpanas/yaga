@@ -3,7 +3,7 @@ use super::{
     snapshot::{BOUNDARY, MAX_FILES, timestamp},
 };
 use crate::{
-    gh::{Client, Context, PullRequest},
+    gh::{Client, Context, PullRequest, StdoutLimit},
     policies::triage::TriagePolicy,
 };
 use serde_json::{Value, json};
@@ -13,7 +13,6 @@ use std::{
 };
 
 const MAX_REQUESTS: usize = 160;
-const MAX_FILES_PAGE_STDOUT_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) struct TriageClient {
     pub api: Client,
@@ -30,13 +29,18 @@ impl TriageClient {
         Ok(())
     }
     pub fn get(&mut self, endpoint: &str) -> Result<Value, String> {
-        self.admit()?;
-        self.api.get(endpoint)
+        self.get_with_stdout_limit(endpoint, StdoutLimit::Default)
     }
-    pub fn get_files_page(&mut self, endpoint: &str) -> Result<Value, String> {
+    pub fn get_page(&mut self, endpoint: &str) -> Result<Value, String> {
+        self.get_with_stdout_limit(endpoint, StdoutLimit::CollectionPage)
+    }
+    pub fn get_with_stdout_limit(
+        &mut self,
+        endpoint: &str,
+        stdout_limit: StdoutLimit,
+    ) -> Result<Value, String> {
         self.admit()?;
-        self.api
-            .get_with_stdout_limit(endpoint, MAX_FILES_PAGE_STDOUT_BYTES)
+        self.api.get_with_stdout_limit(endpoint, stdout_limit)
     }
     pub fn write(&mut self, endpoint: &str, method: &str, body: &str) -> Result<Value, String> {
         self.admit()?;
@@ -132,7 +136,7 @@ fn inventory(client: &mut TriageClient, policy: &TriagePolicy) -> Result<Value, 
     let prefix = client.prefix();
     let mut files = vec![];
     for page in 1..=count.div_ceil(100).max(1) {
-        let items = client.get_files_page(&format!(
+        let items = client.get_page(&format!(
             "{prefix}/pulls/{number}/files?per_page=100&page={page}"
         ))?;
         let items = items
@@ -148,7 +152,7 @@ fn inventory(client: &mut TriageClient, policy: &TriagePolicy) -> Result<Value, 
     let mut candidates = vec![];
     if policy.duplicate_candidates > 0 {
         let limit = policy.duplicate_candidates + 1;
-        let closed = client.get(&format!(
+        let closed = client.get_page(&format!(
             "{prefix}/pulls?state=closed&sort=updated&direction=desc&per_page={limit}"
         ))?;
         let items = closed
@@ -203,7 +207,7 @@ fn inventory(client: &mut TriageClient, policy: &TriagePolicy) -> Result<Value, 
 }
 pub(super) fn fetch(client: &mut TriageClient, policy: &TriagePolicy) -> Result<Snapshot, String> {
     let doc = inventory(client, policy)?;
-    let raw = client.get(&format!(
+    let raw = client.get_page(&format!(
         "{}/pulls/{}/reviews?per_page=100",
         client.prefix(),
         client.api.reference.number()
@@ -265,11 +269,11 @@ pub fn check_live(
     }
 }
 /// Collect review evidence and admission from the same review inventory and immutable PR head/base.
-pub fn collect_for_review<T>(
+pub(crate) fn collect_for_review<T>(
     reference: PullRequest,
     policy: &TriagePolicy,
     collect: impl FnOnce(
-        &mut dyn FnMut(&str) -> Result<Value, String>,
+        &mut dyn FnMut(&str, StdoutLimit) -> Result<Value, String>,
     ) -> Result<(T, Value, String, String), String>,
 ) -> Result<(T, Value), String> {
     let mut client = TriageClient {
@@ -278,7 +282,8 @@ pub fn collect_for_review<T>(
         deadline: Instant::now() + Duration::from_secs(300),
     };
     let inventory = inventory(&mut client, policy)?;
-    let (review, raw, head, base) = collect(&mut |endpoint| client.get(endpoint))?;
+    let (review, raw, head, base) =
+        collect(&mut |endpoint, limit| client.get_with_stdout_limit(endpoint, limit))?;
     let snapshot = finish(&mut client, policy, inventory, raw)?;
     if snapshot.0["head_sha"] != head || snapshot.0["base_sha"] != base {
         return Err("PR head/base changed during shared publication collection".into());

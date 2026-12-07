@@ -1,6 +1,6 @@
 //! Collect live evidence using the caller's bounded authenticated transport.
 use super::{Snapshot, snapshot::hex};
-use crate::gh::{Client, PullRequest};
+use crate::gh::{Client, PullRequest, StdoutLimit};
 use serde_json::{Value, json};
 
 fn lower(v: &Value) -> Value {
@@ -138,13 +138,13 @@ pub(super) fn collect(
     reference: &PullRequest,
     digest: &str,
     include_runs: bool,
-    get: &mut dyn FnMut(&str) -> Result<Value, String>,
+    get: &mut dyn FnMut(&str, StdoutLimit) -> Result<Value, String>,
 ) -> Result<(Snapshot, Value), String> {
     let repo = format!("repos/{}/{}", reference.owner(), reference.name());
     let number = reference.number();
     let pr = format!("{repo}/pulls/{number}");
     let issue = format!("{repo}/issues/{number}");
-    let metadata = get(&pr)?;
+    let metadata = get(&pr, StdoutLimit::Default)?;
     if !metadata.is_object() {
         return Err("gh returned an unexpected pull-request metadata document".into());
     }
@@ -185,23 +185,50 @@ pub(super) fn collect(
     };
     let head = sha("head")?;
     let base = sha("base")?;
-    let inline = get(&format!("{pr}/comments?per_page=100"))?;
-    let issues = get(&format!("{issue}/comments?per_page=100"))?;
-    let reactions = get(&format!("{issue}/reactions?per_page=100"))?;
-    let runs = if include_runs {
-        check_runs(&get(&format!(
-            "{repo}/commits/{head}/check-runs?per_page=100"
-        ))?)?
-    } else {
-        Vec::new()
-    };
-    let reviews = get(&format!("{pr}/reviews?per_page=100"))?;
     let source = actual.url();
     let requested = metadata
         .get("requested_reviewers")
         .map(|v| normalize(v, Inventory::Requested, &source))
         .transpose()?
         .unwrap_or_default();
+    let state = state.to_owned();
+    drop(metadata);
+    // Normalize and drop each raw collection page immediately so large wire-only
+    // fields such as inline comment `diff_hunk` values do not stack in memory.
+    let inline = {
+        let raw = get(
+            &format!("{pr}/comments?per_page=100"),
+            StdoutLimit::ReviewCommentsPage,
+        )?;
+        normalize(&raw, Inventory::Inline, &source)?
+    };
+    let issues = {
+        let raw = get(
+            &format!("{issue}/comments?per_page=100"),
+            StdoutLimit::CollectionPage,
+        )?;
+        normalize(&raw, Inventory::Issues, &source)?
+    };
+    let reactions = {
+        let raw = get(
+            &format!("{issue}/reactions?per_page=100"),
+            StdoutLimit::Default,
+        )?;
+        normalize(&raw, Inventory::Reactions, &source)?
+    };
+    let runs = if include_runs {
+        check_runs(&get(
+            &format!("{repo}/commits/{head}/check-runs?per_page=100"),
+            StdoutLimit::CollectionPage,
+        )?)?
+    } else {
+        Vec::new()
+    };
+    let reviews = get(
+        &format!("{pr}/reviews?per_page=100"),
+        StdoutLimit::CollectionPage,
+    )?;
+    let normalized_reviews = normalize(&reviews, Inventory::Reviews, &source)?;
     let doc = json!({
         "version": 1,
         "plan_digest": digest,
@@ -212,10 +239,10 @@ pub(super) fn collect(
         "head_sha": head,
         "base_sha": base,
         "head_committed_at": Value::Null,
-        "reviews": normalize(&reviews, Inventory::Reviews, &source)?,
-        "review_comments": normalize(&inline, Inventory::Inline, &source)?,
-        "issue_comments": normalize(&issues, Inventory::Issues, &source)?,
-        "reactions": normalize(&reactions, Inventory::Reactions, &source)?,
+        "reviews": normalized_reviews,
+        "review_comments": inline,
+        "issue_comments": issues,
+        "reactions": reactions,
         "check_runs": runs,
         "requested_reviewers": requested,
     });

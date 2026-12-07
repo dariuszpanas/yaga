@@ -250,7 +250,12 @@ structure. Edited or incomplete metadata fails closed. Findings, unknown receipt
 additional content, and quoted or malformed receipts receive no clean-security exception.
 Comments mixing a security receipt with a review-state marker are rejected before commit
 filtering, so an old receipt cannot conceal newer negative or pending review state.
-Offline snapshot provenance remains the caller's responsibility.
+Offline snapshot provenance remains the caller's responsibility. Live `--pr` collection keeps the
+30-second timeout, 64 KiB stderr bound, and 99-record per-page closed snapshot cap while allocating
+tiered `gh` stdout limits: 512 KiB for single-object metadata, reactions, and writes; 8 MiB for
+reviews, issue comments, and commit check-run pages; and 32 MiB for inline review-comment pages
+whose GitHub REST payloads repeat up to 256 KiB `diff_hunk` strings that are discarded immediately
+during normalization.
 
 ## Evidence responsibility
 

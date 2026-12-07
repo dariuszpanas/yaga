@@ -90,7 +90,10 @@ pub fn check_live(
     let client = Client::open(reference.clone(), Context::Review)?;
     std::thread::sleep(Duration::from_secs(seconds("delay_seconds")));
     let collect = || {
-        remote::collect(&reference, &digest, include_runs, &mut |e| client.get(e)).map(|(s, _)| s)
+        remote::collect(&reference, &digest, include_runs, &mut |endpoint, limit| {
+            client.get_with_stdout_limit(endpoint, limit)
+        })
+        .map(|(s, _)| s)
     };
     let mut checked = Checked::offline(policy, collect()?)?;
     let start = Instant::now();

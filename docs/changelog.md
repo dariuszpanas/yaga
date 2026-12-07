@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Raise bounded `gh` stdout limits for paginated pull-request review and triage collection pages
+  (`8 MiB` for reviews, issue comments, commit check runs, and closed-PR candidate pages alongside
+  file lists; `32 MiB` for inline `/pulls/{n}/comments` pages whose wire `diff_hunk` fields are
+  discarded immediately during normalization), keeping `512 KiB` for single-object metadata,
+  reactions, descriptions, and writes. Propagate the same per-endpoint limits through shared
+  `triage::collect_for_review` revalidation for `--submit-review`.
+
 ## [0.7.1] - 2026-12-04
 
 ### Fixed
