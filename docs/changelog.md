@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-07
+
 ### Fixed
 
 - Raise bounded `gh` stdout limits for paginated pull-request review and triage collection pages

@@ -2933,7 +2933,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "yaga-cli"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "clap",
  "crossterm 0.29.0",
@@ -2954,7 +2954,7 @@ dependencies = [
 
 [[package]]
 name = "yaga-core"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "aws-config",
  "aws-sdk-bedrockruntime",
