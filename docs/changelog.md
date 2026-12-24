@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-23
+
+### Fixed
+
+- Handle transient unbound Codex error comments in `pull-request review check` and the
+  `pr-review` Action so a single `Codex Review: Something went wrong.` outage comment no
+  longer permanently fails the pull request after a clean current-head review completes.
+  Unedited comments beginning with `Codex Review: Something went wrong.` or
+  `Agent Review: Something went wrong.` (without finding, security-receipt, clean, or
+  review-state markers) now report inactive `pending` (`was unable to review`) until a
+  strictly newer head-bound review, summary, or check-run completes cleanly, while mixed
+  error/finding/clean comment bodies and same-second completion ties fail closed.
+- Apply the `stale_time` older-commit boundary to unbound bot issue comments even when
+  `head_committed_at` is unset (as in live `--pr` snapshots, which intentionally avoid
+  forgeable Git commit timestamps), using `max(created_at, updated_at)` for non-clean
+  comments so post-boundary edits adding findings are never discarded as stale while
+  keeping `created_at` for clean comments.
+
 ## [0.7.2] - 2026-12-07
 
 ### Fixed
