@@ -250,7 +250,16 @@ structure. Edited or incomplete metadata fails closed. Findings, unknown receipt
 additional content, and quoted or malformed receipts receive no clean-security exception.
 Comments mixing a security receipt with a review-state marker are rejected before commit
 filtering, so an old receipt cannot conceal newer negative or pending review state.
-Offline snapshot provenance remains the caller's responsibility. Live `--pr` collection keeps the
+Offline snapshot provenance remains the caller's responsibility. Live `--pr` collection leaves
+`head_committed_at` unset rather than deriving freshness from forgeable Git commit timestamps, so
+live checks always require head-bound review, summary, or check-run evidence to pass instead of
+unbound PR-body reactions or unbound clean comments. Unbound bot issue comments created and last
+updated at or before the latest stale older-commit review, summary, or commit-bound comment boundary
+are ignored as stale even when `head_committed_at` is unset. Unedited Codex transient error comments beginning with
+`Codex Review: Something went wrong.` (or `Agent Review: Something went wrong.`, without finding,
+security-receipt, clean, or review-state markers) report inactive `pending` (`was unable to review`)
+rather than failing permanently and clear once a strictly newer head-bound review, summary, or
+check-run completes cleanly. Live `--pr` collection keeps the
 30-second timeout, 64 KiB stderr bound, and 99-record per-page closed snapshot cap while allocating
 tiered `gh` stdout limits: 512 KiB for single-object metadata, reactions, and writes; 8 MiB for
 reviews, issue comments, and commit check-run pages; and 32 MiB for inline review-comment pages

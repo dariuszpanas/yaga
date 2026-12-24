@@ -10,6 +10,7 @@ pub(super) struct Evidence<'a> {
     pub reviews: Vec<&'a Review>,
     pub inline: Vec<&'a Inline>,
     pub issues: Vec<&'a Issue>,
+    pub unable_issues: Vec<&'a Issue>,
     pub reactions: Vec<&'a Reaction>,
     pub states: Vec<State>,
     pub requested: bool,
@@ -71,6 +72,15 @@ pub(super) fn collect<'a>(lens: &Lens<'_>, snapshot: &'a Snapshot) -> Result<Evi
             facts.inline.push(comment)
         }
     }
+    let effective_time = |comment: &Issue| {
+        if markers::clean_code_comment(&comment.body) {
+            // Never let edits promote an older clean comment past head_time or stale_time.
+            comment.time
+        } else {
+            // Never discard a non-clean comment edited after head_time or stale_time.
+            comment.updated.unwrap_or(comment.time).max(comment.time)
+        }
+    };
     let mut bound = Vec::new();
     let mut unbound = Vec::new();
     for comment in &snapshot.issues {
@@ -148,7 +158,7 @@ pub(super) fn collect<'a>(lens: &Lens<'_>, snapshot: &'a Snapshot) -> Result<Evi
                         comment.id
                     ));
                 }
-                if fresh(comment.time) && !security_receipt {
+                if fresh(effective_time(comment)) && !security_receipt {
                     bound.push(comment);
                     continue;
                 }
@@ -163,19 +173,33 @@ pub(super) fn collect<'a>(lens: &Lens<'_>, snapshot: &'a Snapshot) -> Result<Evi
         }
     }
     let stale_time = facts.stale.iter().map(|r| r.0).max();
+    let is_unable = |comment: &Issue| {
+        markers::unable_issue_comment(&comment.body)
+            && comment.updated.is_none_or(|t| t == comment.time)
+    };
     for comment in bound {
-        if Some(comment.time) > stale_time {
-            facts.issues.push(comment)
+        if Some(effective_time(comment)) > stale_time {
+            if is_unable(comment) {
+                facts.unable_issues.push(comment)
+            } else {
+                facts.issues.push(comment)
+            }
         } else {
             facts.stale.push((comment.time, comment.id, head.into()))
         }
     }
     for comment in unbound {
-        if snapshot.head_time.map_or_else(
-            || !markers::clean_code_comment(&comment.body),
-            |t| comment.time > t && Some(comment.time) > stale_time,
-        ) {
-            facts.issues.push(comment)
+        let time = effective_time(comment);
+        if Some(time) > stale_time
+            && snapshot
+                .head_time
+                .map_or_else(|| !markers::clean_code_comment(&comment.body), |t| time > t)
+        {
+            if is_unable(comment) {
+                facts.unable_issues.push(comment)
+            } else {
+                facts.issues.push(comment)
+            }
         }
     }
     for reaction in &snapshot.reactions {

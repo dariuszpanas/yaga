@@ -229,6 +229,10 @@ pub(super) fn collect(
         StdoutLimit::CollectionPage,
     )?;
     let normalized_reviews = normalize(&reviews, Inventory::Reviews, &source)?;
+    // Live --pr fetches intentionally keep `head_committed_at` null rather than
+    // deriving freshness from forgeable Git commit timestamps, so live checks
+    // require head-bound review, summary, or check-run evidence to pass instead
+    // of unbound PR-body reactions or unbound clean comments.
     let doc = json!({
         "version": 1,
         "plan_digest": digest,

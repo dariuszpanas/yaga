@@ -146,6 +146,7 @@ pub(super) fn lens(lens: &Lens<'_>, snapshot: &Snapshot) -> Result<LensResult, S
         .iter()
         .filter(|r| markers::UNABLE.is_match(&r.body))
         .filter_map(|r| r.time)
+        .chain(facts.unable_issues.iter().map(|c| c.time))
         .max();
     let review = facts
         .reviews
@@ -175,7 +176,7 @@ pub(super) fn lens(lens: &Lens<'_>, snapshot: &Snapshot) -> Result<LensResult, S
     .flatten()
     .max();
     let reaction_time = pending_reaction.map(|r| r.time);
-    if unable > completion && reaction_time <= unable && pending <= unable {
+    if unable.is_some() && unable >= completion && reaction_time <= unable && pending <= unable {
         return result(Pending, format!("{login} was unable to review head {head}"));
     }
     let pending_message = || format!("{login} review is in progress for head {head}");
