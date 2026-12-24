@@ -158,6 +158,23 @@ fails, restart or select the intended Docker engine first and rerun the check; i
 remains after a successful daemon check, preserve the error text when reporting the environment
 issue.
 
+## Pull-request review check stays pending after a transient bot error
+
+When `pull-request review check` (or Action `check: pr-review`) exits `1` with
+`pending: <bot> was unable to review head <sha>`, the review bot hit a transient error or quota
+limit — such as Copilot's unable-to-review response or an unedited Codex
+`Codex Review: Something went wrong.` comment. YAGA reports these as inactive `pending` rather than
+`failed`, so `--submit-review both` does not submit `REQUEST_CHANGES` and `--wait-seconds` stops
+without polling a dead run until timeout.
+
+Re-trigger the review on the pull request (for example, comment `@codex review` or re-request
+Copilot) or push a new commit. Once a strictly newer head-bound review, `codex-review-state:v1`
+summary, or configured check-run completes cleanly, the check clears and exits `0`. Live `--pr`
+fetches intentionally leave `head_committed_at` unset so forgeable Git commit timestamps cannot
+authenticate unbound PR-body reactions or unbound clean comments; non-clean comments edited after
+the latest stale older-commit boundary continue to fail closed. See
+[Agent review gate](agent-review-gate.md#pull-request-review-state) for the full evidence rules.
+
 ## Preview or publish the docs
 
 Run a clean strict build before committing documentation changes:

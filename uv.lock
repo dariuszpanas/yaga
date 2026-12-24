@@ -600,7 +600,7 @@ wheels = [
 
 [[package]]
 name = "yaga-cli"
-version = "0.7.2"
+version = "0.7.3"
 source = { editable = "." }
 
 [package.dev-dependencies]
