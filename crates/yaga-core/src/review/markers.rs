@@ -23,6 +23,10 @@ pattern!(
     r"(?i)\bcopilot\s+(?:encountered\s+an\s+error\s+and\s+)?was\s+unable\s+to\s+review\s+this\s+pull\s+request\b"
 );
 pattern!(
+    CODEX_UNABLE,
+    r"(?i)\A[ \t\r\n]*(?:agent|codex)[ \t]+review:[ \t]*something[ \t]+went[ \t]+wrong\.(?:\s|\z)"
+);
+pattern!(
     CLEAN,
     r"(?i)(?:agent|codex)\s+review:\s*didn['’]t\s+find\s+any\s+major\s+issues\."
 );
@@ -67,8 +71,20 @@ pub(super) fn clean_security_receipt(body: &str) -> bool {
 }
 
 pub(super) fn clean_code_comment(body: &str) -> bool {
-    // A mixed or malformed security receipt cannot fall back to a quoted code-review phrase.
-    !security_receipt_like(body) && CLEAN.is_match(body)
+    // A mixed or malformed security receipt, transient error, or finding cannot
+    // fall back to a quoted code-review phrase.
+    !security_receipt_like(body)
+        && !CODEX_UNABLE.is_match(body)
+        && !findings(body)
+        && CLEAN.is_match(body)
+}
+
+pub(super) fn unable_issue_comment(body: &str) -> bool {
+    !security_receipt_like(body)
+        && !body.to_ascii_lowercase().contains("codex-review-state:")
+        && !findings(body)
+        && !CLEAN.is_match(body)
+        && CODEX_UNABLE.is_match(body)
 }
 
 pub(super) fn findings(body: &str) -> bool {

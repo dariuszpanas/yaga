@@ -546,3 +546,391 @@ fn snapshot_load_resolves_symlinks_and_rejects_directories() {
         assert_eq!(Snapshot::load(&link).unwrap().number(), 7);
     }
 }
+
+#[test]
+fn transient_unbound_codex_error_is_inactive_pending_until_newer_head_completion() {
+    let p = policy();
+    let error_body = "Codex Review: Something went wrong. Try again later by commenting \"@codex review\". Unknown error";
+    let error_comment = |id: u64, at: &str, body: &str| {
+        json!({
+            "id": id,
+            "author_login": CODEX,
+            "author_id": 199175422,
+            "app_id": 1144995,
+            "created_at": at,
+            "updated_at": at,
+            "body": body,
+        })
+    };
+    let state_comment = |id: u64, created: &str, updated: &str, status: &str, unresolved: bool| {
+        json!({
+            "id": id,
+            "author_login": CODEX,
+            "author_id": 199175422,
+            "app_id": 1144995,
+            "created_at": created,
+            "updated_at": updated,
+            "body": format!(
+                "<!-- codex-review-state:v1 {} -->",
+                json!({
+                    "code_review": {
+                        "commit_sha": "a".repeat(40),
+                        "status": status,
+                        "has_any_findings": unresolved,
+                        "has_unresolved_findings": unresolved
+                    }
+                })
+            ),
+        })
+    };
+
+    // Unbound transient error alone reports inactive Pending (never permanent Failed).
+    for variant in [
+        error_body,
+        "Agent Review: Something went wrong.\r\n\r\nTry again later.",
+        "  Codex Review: Something went wrong.",
+    ] {
+        let mut doc = document(&p);
+        doc["issue_comments"] = json!([error_comment(10, "2026-12-23T10:01:00Z", variant)]);
+        let snapshot = Snapshot::parse(&doc, "snapshot").unwrap();
+        let report = evaluate(&p, &snapshot).unwrap();
+        assert_eq!(report.state, Outcome::Pending, "variant: {variant}");
+        assert_eq!(
+            report.results[0].summary.as_deref(),
+            Some("chatgpt-codex-connector[bot] was unable to review head aaaaaaaaaaaa")
+        );
+        assert!(!in_progress(&snapshot, &report, &p));
+    }
+
+    // Older running state stays inactive Pending after the transient error, while a
+    // newer running state resumes active polling.
+    let mut older_running = document(&p);
+    older_running["issue_comments"] = json!([
+        state_comment(
+            11,
+            "2026-12-23T10:00:00Z",
+            "2026-12-23T10:00:30Z",
+            "running",
+            false
+        ),
+        error_comment(12, "2026-12-23T10:01:00Z", error_body),
+    ]);
+    let snap = Snapshot::parse(&older_running, "snapshot").unwrap();
+    let report = evaluate(&p, &snap).unwrap();
+    assert_eq!(report.state, Outcome::Pending);
+    assert!(
+        report.results[0]
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("was unable to review head")
+    );
+    assert!(!in_progress(&snap, &report, &p));
+
+    let mut newer_running = document(&p);
+    newer_running["issue_comments"] = json!([
+        error_comment(12, "2026-12-23T10:01:00Z", error_body),
+        state_comment(
+            13,
+            "2026-12-23T10:00:00Z",
+            "2026-12-23T10:02:00Z",
+            "running",
+            false
+        ),
+    ]);
+    let snap = Snapshot::parse(&newer_running, "snapshot").unwrap();
+    let report = evaluate(&p, &snap).unwrap();
+    assert_eq!(report.state, Outcome::Pending);
+    assert!(
+        report.results[0]
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("review is in progress for head")
+    );
+    assert!(in_progress(&snap, &report, &p));
+
+    // Same-second completion fails closed to Pending; strictly newer head-bound
+    // summary, clean comment, or APPROVED review clears the transient error.
+    let mut same_second = document(&p);
+    same_second["issue_comments"] = json!([
+        error_comment(12, "2026-12-23T10:01:00Z", error_body),
+        state_comment(
+            13,
+            "2026-12-23T10:00:00Z",
+            "2026-12-23T10:01:00Z",
+            "completed",
+            false
+        ),
+    ]);
+    assert_eq!(summary(&same_second, &p).0, Outcome::Pending);
+
+    let mut clean_summary = document(&p);
+    clean_summary["issue_comments"] = json!([
+        error_comment(12, "2026-12-23T10:01:00Z", error_body),
+        state_comment(
+            13,
+            "2026-12-23T10:00:00Z",
+            "2026-12-23T10:05:00Z",
+            "completed",
+            false
+        ),
+    ]);
+    assert_eq!(summary(&clean_summary, &p).0, Outcome::Passed);
+
+    let mut clean_bound_comment = document(&p);
+    clean_bound_comment["issue_comments"] = json!([
+        error_comment(12, "2026-12-23T10:01:00Z", error_body),
+        error_comment(
+            14,
+            "2026-12-23T10:05:00Z",
+            "Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `aaaaaaaaaa`"
+        ),
+    ]);
+    assert_eq!(summary(&clean_bound_comment, &p).0, Outcome::Passed);
+
+    let mut clean_review = document(&p);
+    clean_review["issue_comments"] = json!([error_comment(12, "2026-12-23T10:01:00Z", error_body)]);
+    clean_review["reviews"] = json!([{
+        "id": 20,
+        "author_login": CODEX,
+        "author_id": 199175422,
+        "state": "APPROVED",
+        "submitted_at": "2026-12-23T10:05:00Z",
+        "commit_id": clean_review["head_sha"],
+    }]);
+    assert_eq!(summary(&clean_review, &p).0, Outcome::Passed);
+
+    // Without head_committed_at, unbound clean comments or reactions still cannot pass.
+    let mut unbound_clean = document(&p);
+    unbound_clean["issue_comments"] = json!([
+        error_comment(12, "2026-12-23T10:01:00Z", error_body),
+        error_comment(
+            15,
+            "2026-12-23T10:05:00Z",
+            "Codex Review: Didn't find any major issues."
+        ),
+    ]);
+    unbound_clean["reactions"] = json!([{
+        "id": 16,
+        "author_login": CODEX,
+        "author_id": 199175422,
+        "content": "+1",
+        "created_at": "2026-12-23T10:06:00Z",
+    }]);
+    assert_eq!(summary(&unbound_clean, &p).0, Outcome::Pending);
+
+    // A newer error after an earlier completion returns Pending, and any real finding still fails.
+    let mut newer_error = document(&p);
+    newer_error["issue_comments"] = json!([
+        state_comment(
+            13,
+            "2026-12-23T10:00:00Z",
+            "2026-12-23T10:05:00Z",
+            "completed",
+            false
+        ),
+        error_comment(17, "2026-12-23T10:06:00Z", error_body),
+    ]);
+    assert_eq!(summary(&newer_error, &p).0, Outcome::Pending);
+
+    let mut with_finding = document(&p);
+    with_finding["issue_comments"] = json!([
+        error_comment(12, "2026-12-23T10:01:00Z", error_body),
+        state_comment(
+            18,
+            "2026-12-23T10:00:00Z",
+            "2026-12-23T10:05:00Z",
+            "completed",
+            true
+        ),
+    ]);
+    assert_eq!(summary(&with_finding, &p).0, Outcome::Failed);
+}
+
+#[test]
+fn codex_unable_error_rejects_edited_mixed_quoted_and_generic_comments() {
+    let p = policy();
+    let error_body = "Codex Review: Something went wrong. Try again later by commenting \"@codex review\". Unknown error";
+
+    // Edited transient error comments cannot downgrade a finding to Pending.
+    let mut edited = document(&p);
+    edited["issue_comments"] = json!([{
+        "id": 30,
+        "author_login": CODEX,
+        "author_id": 199175422,
+        "app_id": 1144995,
+        "created_at": "2026-12-23T10:01:00Z",
+        "updated_at": "2026-12-23T10:02:00Z",
+        "body": error_body,
+    }]);
+    assert_eq!(summary(&edited, &p).0, Outcome::Failed);
+
+    // Quoted, mixed, malformed, or generic non-clean comments still fail closed.
+    for body in [
+        format!("{error_body}\n\n![P1 Badge](https://example.com) A finding"),
+        format!("{error_body}\n\n### Changes recommended\nFix this"),
+        format!("{error_body}\n\nCodex Review: Didn't find any major issues."),
+        format!(
+            "{error_body}\n\nCodex Review: Didn't find any major issues.\n\n**Reviewed commit:** `aaaaaaaaaa`"
+        ),
+        "![P1 Badge](https://example.com) Bug\n\nCodex Review: Didn't find any major issues.\n\n**Reviewed commit:** `aaaaaaaaaa`".to_owned(),
+        format!("{error_body}\n\n### Codex Security Review\nSecurity issues found"),
+        format!("> {error_body}"),
+        format!("```text\n{error_body}\n```"),
+        format!("Found a bug handling \"{error_body}\""),
+        "Unable to review this pull request due to usage limits.".to_owned(),
+    ] {
+        let mut doc = document(&p);
+        doc["issue_comments"] = json!([{
+            "id": 31,
+            "author_login": CODEX,
+            "author_id": 199175422,
+            "app_id": 1144995,
+            "created_at": "2026-12-23T10:01:00Z",
+            "updated_at": "2026-12-23T10:01:00Z",
+            "body": body,
+        }]);
+        assert_eq!(summary(&doc, &p).0, Outcome::Failed, "body: {body}");
+    }
+
+    // Spoofed identity/app fails closed with an input error.
+    for (field, value) in [("author_id", json!(11)), ("app_id", json!(11))] {
+        let mut doc = document(&p);
+        doc["issue_comments"] = json!([{
+            "id": 32,
+            "author_login": CODEX,
+            "author_id": 199175422,
+            "app_id": 1144995,
+            "created_at": "2026-12-23T10:01:00Z",
+            "updated_at": "2026-12-23T10:01:00Z",
+            "body": error_body,
+        }]);
+        doc["issue_comments"][0][field] = value;
+        assert!(evaluate(&p, &Snapshot::parse(&doc, "snapshot").unwrap()).is_err());
+    }
+}
+
+#[test]
+fn unbound_comments_before_stale_boundary_do_not_poison_newer_head_without_head_time() {
+    let p = policy();
+    let mut doc = document(&p);
+    doc["reviews"] = json!([{
+        "id": 40,
+        "author_login": CODEX,
+        "author_id": 199175422,
+        "state": "COMMENTED",
+        "submitted_at": "2026-12-23T10:02:00Z",
+        "commit_id": doc["base_sha"],
+        "body": "Previous commit review.",
+    }]);
+    doc["issue_comments"] = json!([{
+        "id": 41,
+        "author_login": CODEX,
+        "author_id": 199175422,
+        "app_id": 1144995,
+        "created_at": "2026-12-23T10:01:00Z",
+        "updated_at": "2026-12-23T10:01:00Z",
+        "body": "Unable to review this pull request due to usage limits.",
+    }]);
+    // Unbound comment predating stale_time is stale, not a failure on the new head.
+    assert_eq!(summary(&doc, &p).0, Outcome::Pending);
+
+    let head = doc["head_sha"].clone();
+    doc["reviews"].as_array_mut().unwrap().push(json!({
+        "id": 42,
+        "author_login": CODEX,
+        "author_id": 199175422,
+        "state": "APPROVED",
+        "submitted_at": "2026-12-23T10:05:00Z",
+        "commit_id": head,
+    }));
+    assert_eq!(summary(&doc, &p).0, Outcome::Passed);
+
+    // An unbound non-clean comment posted strictly after stale_time still fails closed.
+    doc["issue_comments"][0]["created_at"] = json!("2026-12-23T10:03:00Z");
+    doc["issue_comments"][0]["updated_at"] = json!("2026-12-23T10:03:00Z");
+    assert_eq!(summary(&doc, &p).0, Outcome::Failed);
+
+    // An unbound non-clean comment created before stale_time but edited after stale_time
+    // (or after head_committed_at) must not be discarded as stale.
+    doc["issue_comments"][0]["created_at"] = json!("2026-12-23T10:01:00Z");
+    doc["issue_comments"][0]["updated_at"] = json!("2026-12-23T10:06:00Z");
+    assert_eq!(summary(&doc, &p).0, Outcome::Failed);
+
+    let mut with_head_time = doc.clone();
+    with_head_time["head_committed_at"] = json!("2026-12-23T10:03:00Z");
+    assert_eq!(summary(&with_head_time, &p).0, Outcome::Failed);
+
+    // If both creation and last edit stay at or before stale_time, it remains stale.
+    doc["issue_comments"][0]["created_at"] = json!("2026-12-23T10:00:00Z");
+    doc["issue_comments"][0]["updated_at"] = json!("2026-12-23T10:01:30Z");
+    assert_eq!(summary(&doc, &p).0, Outcome::Passed);
+
+    // A commit-bound non-clean comment for head created before stale_time but edited
+    // after stale_time also stays active and fails closed.
+    doc["issue_comments"][0]["body"] = json!("Added finding.\n\n**Reviewed commit:** `aaaaaaaaaa`");
+    doc["issue_comments"][0]["created_at"] = json!("2026-12-23T10:01:00Z");
+    doc["issue_comments"][0]["updated_at"] = json!("2026-12-23T10:06:00Z");
+    assert_eq!(summary(&doc, &p).0, Outcome::Failed);
+}
+
+#[cfg(feature = "process")]
+#[test]
+fn remote_collection_recovers_from_unbound_transient_codex_error() {
+    let p = policy();
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    let reference = PullRequest::parse("360", Some("owner/repo")).unwrap();
+    let collect_with = |comments: Value| {
+        remote::collect(
+            &reference,
+            &p.digest(),
+            false,
+            &mut |endpoint, _limit| match endpoint {
+                "repos/owner/repo/pulls/360" => Ok(json!({
+                    "number": 360,
+                    "html_url": "https://github.com/owner/repo/pull/360",
+                    "state": "open",
+                    "draft": false,
+                    "head": {"sha": head},
+                    "base": {"sha": base},
+                    "requested_reviewers": []
+                })),
+                "repos/owner/repo/pulls/360/comments?per_page=100"
+                | "repos/owner/repo/issues/360/reactions?per_page=100"
+                | "repos/owner/repo/pulls/360/reviews?per_page=100" => Ok(json!([])),
+                "repos/owner/repo/issues/360/comments?per_page=100" => Ok(comments.clone()),
+                other => panic!("unexpected endpoint: {other}"),
+            },
+        )
+        .unwrap()
+        .0
+    };
+    let transient = json!({
+        "id": 90,
+        "user": {"login": CODEX, "id": 199175422},
+        "performed_via_github_app": {"id": 1144995},
+        "created_at": "2026-12-23T10:01:00Z",
+        "updated_at": "2026-12-23T10:01:00Z",
+        "body": "Codex Review: Something went wrong. Try again later by commenting \"@codex review\". Unknown error"
+    });
+    let pending_snap = collect_with(json!([transient]));
+    assert!(pending_snap.head_time.is_none());
+    assert_eq!(evaluate(&p, &pending_snap).unwrap().state, Outcome::Pending);
+
+    let clean = json!({
+        "id": 91,
+        "user": {"login": CODEX, "id": 199175422},
+        "performed_via_github_app": {"id": 1144995},
+        "created_at": "2026-12-23T10:00:00Z",
+        "updated_at": "2026-12-23T10:05:00Z",
+        "body": format!(
+            "<!-- codex-review-state:v1 {} -->",
+            json!({"code_review":{"commit_sha":head,"status":"completed",
+                "has_any_findings":false,"has_unresolved_findings":false}})
+        )
+    });
+    let passed_snap = collect_with(json!([transient, clean]));
+    assert_eq!(evaluate(&p, &passed_snap).unwrap().state, Outcome::Passed);
+}

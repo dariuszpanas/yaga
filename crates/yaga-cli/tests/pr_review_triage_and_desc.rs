@@ -194,6 +194,115 @@ fn pr_review_check_evaluates_offline_snapshots() {
     );
     assert_eq!(fail.status.code(), Some(1));
     assert_eq!(stdout_json(&fail)["status"], "pending");
+
+    // Unbound transient Codex error -> pending (exit 1), then passes once a newer
+    // current-head review summary completes cleanly (exit 0).
+    let transient_error = json!({
+        "id": 20,
+        "author_login": codex,
+        "author_id": 199175422,
+        "app_id": 1144995,
+        "created_at": "2026-12-23T10:01:00Z",
+        "updated_at": "2026-12-23T10:01:00Z",
+        "body": "Codex Review: Something went wrong. Try again later by commenting \"@codex review\". Unknown error"
+    });
+    let transient = json!({
+        "version": 1,
+        "number": 42,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "plan_digest": policy.digest(),
+        "issue_comments": [transient_error]
+    });
+    write_file(
+        dir.path(),
+        "transient.json",
+        transient.to_string().as_bytes(),
+    );
+    let pending_err = run(
+        dir.path(),
+        &[
+            "pull-request",
+            "review",
+            "check",
+            "--policy",
+            "review.toml",
+            "--file",
+            "transient.json",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        pending_err.status.code(),
+        Some(1),
+        "stderr: {}",
+        stderr_str(&pending_err)
+    );
+    let pending_doc = stdout_json(&pending_err);
+    assert_eq!(pending_doc["status"], "pending");
+    assert!(
+        pending_doc["results"][0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("was unable to review head")
+    );
+
+    let recovered = json!({
+        "version": 1,
+        "number": 42,
+        "head_sha": head_sha,
+        "base_sha": base_sha,
+        "plan_digest": policy.digest(),
+        "issue_comments": [
+            transient_error,
+            {
+                "id": 21,
+                "author_login": codex,
+                "author_id": 199175422,
+                "app_id": 1144995,
+                "created_at": "2026-12-23T10:00:00Z",
+                "updated_at": "2026-12-23T10:05:00Z",
+                "body": format!(
+                    "<!-- codex-review-state:v1 {} -->",
+                    json!({
+                        "code_review": {
+                            "commit_sha": head_sha,
+                            "status": "completed",
+                            "has_any_findings": false,
+                            "has_unresolved_findings": false
+                        }
+                    })
+                )
+            }
+        ]
+    });
+    write_file(
+        dir.path(),
+        "recovered.json",
+        recovered.to_string().as_bytes(),
+    );
+    let recovered_ok = run(
+        dir.path(),
+        &[
+            "pull-request",
+            "review",
+            "check",
+            "--policy",
+            "review.toml",
+            "--file",
+            "recovered.json",
+            "--format",
+            "json",
+        ],
+    );
+    assert_eq!(
+        recovered_ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&recovered_ok)
+    );
+    assert_eq!(stdout_json(&recovered_ok)["status"], "passed");
 }
 
 #[test]
